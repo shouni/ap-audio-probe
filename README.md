@@ -47,6 +47,10 @@ The same song's `Intro` sat just outside the verdict at −32.2dB / 5 % voiced; 
 
 Audio shorter than the recipe's declared length is normal (Lyria folds the Outro), so each section is clamped to the real length and any shortfall is reported as `short by`.
 
+**A take made with Suno does not keep the recipe's seconds.** Only their total reaches Suno; each section's length follows the amount of lyrics. On one take the recipe put the first Verse at 44 s and it was sung from 23.7 s, so every per-section number sat on the wrong bars. For these takes the boundaries come from Suno's lyric alignment (suno.py): save the `audio-lyrics-alignment` response to `alignments/<name>.json` (or pass `--alignment`), and each sung section starts at its first sung line. Lines are assigned to sections by the recipe's line counts, or by the blank-line blocks in the alignment when a line is missing; when neither fits (lines dropped and no blank lines), it stops instead of guessing. In a recipe whose `audio_target` is `suno`, a section without lyrics is instrumental (there is no `Instruments only` marker). Without an alignment a Suno recipe is still measured, with a line saying the section values are unreliable.
+
+**"Chorus" in the summaries means the song's high point**: sections named Chorus, or Drop in a drum and bass layout (sung there). Sections named Build or Pre-Chorus lead into it.
+
 ### 🚦 A verdict, never a block
 
 Violations are not failures; it returns the numbers and the reasons. Quality problems are handled by adjusting prompts and regenerating by hand, so there is no automatic gate.
@@ -90,7 +94,8 @@ A job directory holds four objects.
 |---|---|
 | `audio.<ext>` | For web delivery: mp3 (192kbps) when mastering ran, otherwise the type Lyria reported |
 | `master.wav` | Uncompressed distribution master. **Absent** when mastering was not applied |
-| `recipe.json` | The recipe; the only source of section boundaries |
+| `source.wav` | The untouched take, only for songs published from a Suno take (used in [Before and after mastering](#-before-and-after-mastering)) |
+| `recipe.json` | The recipe; the source of section boundaries (a Suno take also needs its lyric alignment, saved by hand to `alignments/`) |
 | `assessment.json` | Measurements and review at generation time (used in [Comparing with the generator's record](#-comparing-with-the-generators-record)) |
 
 ### mp3 or master.wav
@@ -246,6 +251,8 @@ The "over" column counts on `master.wav` against the threshold the generator rec
 
 **The "GR" column** works back, from the ratio (4), how loud each frame over the threshold was before processing, and averages the dB removed over the section. **Base decisions on this one.** "over" is a share of time and cannot tell brief peaks from sustained compression. On 24 songs from 2026-10-24 to 28, verses appeared to spend a median 7 % over the threshold, above the 5 % the design assumed, but the reduction was 0.35dB (1.84dB in choruses); what crossed it were brief peaks such as cymbals and consonants. The calculation ignores knee and attack/release, so it is not precise enough for 0.5dB comparisons.
 
+**The "2-5k" and "share" columns** show 2-5kHz and its level relative to the whole signal. The range overlaps the "<4k" and "4-6k" columns on purpose: those follow the mastering chain's split, and this one follows where a distorted mid bass and the voice collide. It was added on 2026-11-28, when a listening model called five dancefloor drum and bass takes "harsh, crowded upper mids" and no column isolated that range. It is shown, not judged.
+
 **The "punch" column** is the gap between the top 5 % and the median of the 40-120Hz short-term level. A standing kick lifts only the hits and widens the gap; bass or pads filling the low end narrow it. As of 2026-10-28, three sparkle_rock songs measured 3.8–5.3dB and the edm_pop median was 8.1dB (over whole songs). Mastering barely moves it, so **when it differs, suspect generation.** There is no pass line.
 
 ---
@@ -259,7 +266,9 @@ A single-song measurement cannot say whether a value is normal. This lines songs
 .venv/bin/python -m probe.corpus audio/*.wav --balance   # also voice − backing (runs demucs on unseparated songs)
 ```
 
-Recipes come from `recipes/<name>.json` and thresholds from `assessments/<name>.json`. Songs without a recipe are skipped; songs without a record get no gain reduction. Chorus values average the sections whose name contains `Chorus`.
+Recipes come from `recipes/<name>.json` and thresholds from `assessments/<name>.json`. Songs without a recipe are skipped; songs without a record get no gain reduction. Chorus values average the song's high-point sections (`Chorus`, or `Drop`). With `alignments/<name>.json` the sections of a Suno take are retimed first.
+
+The table also has a `step` column (the level step into the high point, see [Level step into the high point](#-level-step-into-the-high-point)) and a `2-5k` column (2-5kHz relative to the whole signal), added on 2026-11-28 and not in the older example below.
 
 ```
 track                                      LUFS       TP    punch    6-10k       GR       GR voice-bk
@@ -290,11 +299,62 @@ Verse      8-38s              -0.7dB    22.8s
 Chorus     38-74s             -3.4dB    31.3s
 ```
 
+A `2-5k` column (added 2026-11-28, not in the example above) gives the same difference inside 2-5kHz only, over the same voiced frames. The whole signal can read "voice in front" while a distorted bass covers the range that carries the words.
+
 **Only frames where the voice sounds are measured.** Including frames between lines where only the backing plays would pull the difference negative regardless of the voice. Negative means the backing is louder.
 
 There is no pass threshold. Use it to compare songs, and before / after a prompt change in the generator. On four songs from 2026-10-17, choruses were −4 to −7dB and verses around −1dB, matching the passages the review called buried.
 
 **But choruses at −3 to −7dB are normal.** On 20 lyria-3.5 songs from 2026-09/10 (four each of trance, cybertrance, edm_pop, eurobeat and en/cybertrance), second choruses ranged from −0.7 to −7.0dB, and songs the review scored 5 on `vocal_balance` fell in the same range. A low value does not mean the voice is buried. Use it when a song falls outside this range, or to compare the same song before and after a prompt change.
+
+---
+
+## 💥 Level step into the high point
+
+A drop that "does not explode" is a small step: the build before it is already as loud, and as full in the low end, as the drop itself. This puts numbers on it for every Chorus or Drop that has a section before it.
+
+```bash
+.venv/bin/python -m probe.contrast audio/<name>.wav recipes/<name>.json [--alignment alignments/<name>.json]
+```
+
+```
+into         from              hit   offset     step  low step      dip
+------------------------------------------------------------------------
+Drop         Build           66.7s    +1.3s   +7.6dB   +41.1dB   +0.2dB
+Drop 2       Build 2        178.5s    +0.0s   +8.6dB   +26.8dB   -6.9dB
+```
+
+- **step**: whole-signal level of the first 8 s of the section minus the 4 s before the hit.
+- **low step**: the same in 40-120Hz, where kick and sub return. A build that drops the sub shows tens of dB here.
+- **dip**: the lowest 0.4 s in the last 2 s before the hit, relative to the section before. Near 0 means the build never pulls back (the first row above); −6.9dB is a short pull-back before the hit.
+- **offset**: with a Suno alignment the boundary is the first sung line, which can sit a beat or a bar from the hit, so the hit is searched within ±2 s (where the low step is largest).
+
+There is no pass line. Use it to compare takes of one recipe, and before / after a prompt change.
+
+---
+
+## 🪞 Before and after mastering
+
+For songs published from a Suno take the generator keeps the untouched take (`source.wav`) beside `master.wav`. With both, what the mastering did is no longer worked back from the processed audio: it is the difference.
+
+```bash
+.venv/bin/python -m probe.compare audio/<name>.source.wav audio/<name>.wav recipes/<name>.json [--alignment alignments/<name>.json]
+```
+
+```
+song gain +3.0dB   crest 13.9 → 12.5dB (-1.3)
+
+section         level      <2k     2-5k     4-6k    6-10k     >10k
+------------------------------------------------------------------
+Verse          -0.0dB   +0.0dB   -0.3dB   -0.8dB   -2.2dB   -0.7dB
+Drop           -0.0dB   +0.0dB   -0.3dB   -1.0dB   -2.4dB   -0.7dB
+------------------------------------------------------------------
+whole song     +0.0dB   +0.0dB   -0.3dB   -0.9dB   -2.4dB   -0.7dB
+```
+
+Mastering moves the whole song onto its loudness target, so each band's change is shown **relative to the song gain**: 0 moved with the song, a negative value was turned down against the rest. The crest factor (peak − RMS) shows what the limiter took. On the song above the chain took 2.4dB off 6-10kHz, as designed, and left 2-5kHz alone (−0.3dB): harshness in that range is not something the current chain reaches.
+
+It is also the bench for trying a mastering change: process `source.wav` by hand with ffmpeg, compare, and listen. Both files must be the same take at the same sample rate.
 
 ---
 

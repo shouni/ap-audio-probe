@@ -14,7 +14,10 @@ A single-song measurement (loudness / spectrum / balance) cannot say whether a v
 punch of sparkle_rock on 2026-10-28 only showed up after lining it up by hand against 20 edm_pop songs; this
 fixes that lineup.
 
-Chorus values average the sections whose name contains Chorus (the same rule as spectrum.render's summary).
+Chorus values average the song's high-point sections: Chorus, or Drop in a drum and bass layout
+(recipe.Section.role, the same rule as spectrum.render's summary). Verse values average the Verse sections.
+With alignments/<audio name>.json (a saved Suno lyric alignment) the sections are retimed onto the take first
+(probe.suno); a Suno song without one is still listed, but its per-section columns sit on the wrong bars.
 There is no pass line; use it to pick songs far from their mode's median as candidates to listen to again.
 """
 
@@ -27,9 +30,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import recipe as recipe_mod
+from . import suno
 from .balance import analyse_balance
+from .contrast import analyse as analyse_contrast
 from .loudness import measure as measure_loudness
+from .recipe import Section
 from .separate import resolve_device, separate_vocals
 from .spectrum import analyse as analyse_spectrum
 from .spectrum import recorded_threshold
@@ -50,18 +55,22 @@ class TrackSummary:
     verse_gain_reduction: float | None
     # the chorus "voice − backing"; only with --balance
     chorus_vocal_over_backing: float | None
+    # the level step into the high points (contrast.Contrast.step_db) and their 2-5kHz share of the whole
+    # signal (spectrum.BandLevels.upper_mid_share)
+    chorus_step: float | None = None
+    chorus_upper_mid_share: float | None = None
 
 
-def _section_mean(values: list[tuple[str, float | None]], kind: str = "Chorus") -> float | None:
-    picked = [v for name, v in values if kind in name and v is not None]
+def _section_mean(values: list[tuple[Section, float | None]], role: str = "peak") -> float | None:
+    picked = [v for section, v in values if section.role == role and not section.instrumental and v is not None]
     return float(np.mean(picked)) if picked else None
 
 
 def summarise(
     audio: Path, recipe_path: Path, *, balance: bool, out_dir: Path, device: str | None,
-    assessments: Path = Path("assessments"),
+    assessments: Path = Path("assessments"), alignments: Path = Path("alignments"),
 ) -> TrackSummary:
-    rec = recipe_mod.load(recipe_path)
+    rec = suno.load_recipe(audio, recipe_path, suno.find_alignment(audio, directory=alignments))
     loudness = measure_loudness(audio)
     levels = analyse_spectrum(audio, rec, recorded_threshold(audio, assessments))
 
@@ -69,18 +78,20 @@ def summarise(
     if balance:
         vocals = separate_vocals(audio, out_dir, device=device)
         balances = analyse_balance(vocals, vocals.with_name("no_vocals.wav"), rec)
-        vocal_over_backing = _section_mean([(b.section.name, b.vocal_over_backing_db) for b in balances])
+        vocal_over_backing = _section_mean([(b.section, b.vocal_over_backing_db) for b in balances])
 
     return TrackSummary(
         name=audio.stem,
         mode=rec.compose_mode or "(unknown)",
         integrated_lufs=loudness.integrated_lufs,
         true_peak_dbtp=loudness.true_peak_dbtp,
-        chorus_low_punch=_section_mean([(lv.section.name, lv.low_punch) for lv in levels]),
-        chorus_treble=_section_mean([(lv.section.name, lv.treble) for lv in levels]),
-        chorus_gain_reduction=_section_mean([(lv.section.name, lv.gain_reduction) for lv in levels]),
-        verse_gain_reduction=_section_mean([(lv.section.name, lv.gain_reduction) for lv in levels], "Verse"),
+        chorus_low_punch=_section_mean([(lv.section, lv.low_punch) for lv in levels]),
+        chorus_treble=_section_mean([(lv.section, lv.treble) for lv in levels]),
+        chorus_gain_reduction=_section_mean([(lv.section, lv.gain_reduction) for lv in levels]),
+        verse_gain_reduction=_section_mean([(lv.section, lv.gain_reduction) for lv in levels], "verse"),
         chorus_vocal_over_backing=vocal_over_backing,
+        chorus_step=_section_mean([(c.section, c.step_db) for c in analyse_contrast(audio, rec)]),
+        chorus_upper_mid_share=_section_mean([(lv.section, lv.upper_mid_share) for lv in levels]),
     )
 
 
@@ -104,25 +115,25 @@ def _row(label: str, cells: list[str]) -> str:
     return cell(label, NAME_WIDTH) + "".join(cell(c, VALUE_WIDTH, right=True) for c in cells)
 
 
-def _values(lufs, tp, punch, treble, chorus_gr, verse_gr, vob) -> list[str]:
+def _values(lufs, tp, punch, step, mid, treble, chorus_gr, verse_gr, vob) -> list[str]:
     return [
-        _fmt(lufs), _fmt(tp), _fmt(punch), _fmt(treble),
+        _fmt(lufs), _fmt(tp), _fmt(punch), _fmt(step, signed=True), _fmt(mid, signed=True), _fmt(treble),
         _fmt(chorus_gr, digits=2), _fmt(verse_gr, digits=2), _fmt(vob, signed=True),
     ]
 
 
 def _cells(t: TrackSummary) -> tuple:
     return (
-        t.integrated_lufs, t.true_peak_dbtp, t.chorus_low_punch, t.chorus_treble,
-        t.chorus_gain_reduction, t.verse_gain_reduction, t.chorus_vocal_over_backing,
+        t.integrated_lufs, t.true_peak_dbtp, t.chorus_low_punch, t.chorus_step, t.chorus_upper_mid_share,
+        t.chorus_treble, t.chorus_gain_reduction, t.verse_gain_reduction, t.chorus_vocal_over_backing,
     )
 
 
 def render(tracks: list[TrackSummary]) -> str:
-    rule = "-" * (NAME_WIDTH + VALUE_WIDTH * 7)
+    rule = "-" * (NAME_WIDTH + VALUE_WIDTH * 9)
     lines = [
-        _row("track", ["LUFS", "TP", "punch", "6-10k", "GR", "GR", "voice-bk"]),
-        _row("", ["", "dBTP", "(chorus)", "(chorus)", "(chorus)", "(verse)", "(chorus)"]),
+        _row("track", ["LUFS", "TP", "punch", "step", "2-5k", "6-10k", "GR", "GR", "voice-bk"]),
+        _row("", ["", "dBTP", "(chorus)", "(chorus)", "(chorus)", "(chorus)", "(chorus)", "(verse)", "(chorus)"]),
         rule,
     ]
 
@@ -136,7 +147,10 @@ def render(tracks: list[TrackSummary]) -> str:
         lines.append(rule)
 
     lines += [
+        "(chorus) is the song's high point: Chorus sections, or Drop in a drum and bass layout.",
         "punch: high percentile − median of the 40-120Hz short-term level. Smaller means a flatter kick.",
+        "step: level of the first seconds of the high point minus the seconds before it. Small means no lift.",
+        "2-5k: 2-5kHz relative to the whole signal. Higher means more of the mix sits where voice and bass collide.",
         "GR: average 6-10kHz gain reduction in dB (worked back from the recorded threshold). Empty without a record.",
         "voice-bk: median over voiced frames. Negative means the backing is louder.",
     ]
@@ -150,6 +164,8 @@ def main() -> None:
     parser.add_argument("--recipes", type=Path, default=Path("recipes"), help="where the recipe.json files are")
     parser.add_argument("--assessments", type=Path, default=Path("assessments"),
                         help="where the assessment.json files are (the compression threshold is read from them)")
+    parser.add_argument("--alignments", type=Path, default=Path("alignments"),
+                        help="where saved Suno lyric alignments are (<audio name>.json retimes the sections)")
     parser.add_argument("--balance", action="store_true",
                         help="also show the chorus voice − backing (separates with demucs)")
     parser.add_argument("--out", type=Path, default=Path("out"), help="where to write the stems")
@@ -165,7 +181,7 @@ def main() -> None:
             continue
         print(f"measuring: {audio.name} ...", file=sys.stderr)
         tracks.append(summarise(audio, recipe_path, balance=args.balance, out_dir=args.out,
-                                device=device, assessments=args.assessments))
+                                device=device, assessments=args.assessments, alignments=args.alignments))
 
     if not tracks:
         raise SystemExit("nothing to measure (no recipes found)")

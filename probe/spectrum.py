@@ -20,7 +20,7 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import butter, sosfiltfilt
 
-from . import recipe as recipe_mod
+from . import suno
 from .assessment import load as load_assessment
 from .recipe import Recipe, Section
 from .vocals import SILENCE_DBFS, dbfs
@@ -41,6 +41,14 @@ CROSSOVER_HZ = (6000.0, 10000.0)
 # separately because this exact band returned to unprocessed on 2026-09-05, and a column is needed to see
 # whether the core of the voice came back. It is not used for the "over" judgement.
 PRESENCE_HZ = 4000.0
+
+# Where a distorted mid bass and the voice collide. It overlaps the "<4k" and "4-6k" columns on purpose: those
+# follow the mastering chain's split, and this one follows what listeners called harsh.
+#
+# Added on 2026-11-28. A listening model judged five dancefloor drum and bass takes "harsh, crowded upper
+# mids" where bass harmonics masked the vocal, and none of the chain's columns isolates that range: "<4k"
+# holds the whole body of the mix and 6-10k is cymbals and air. It is shown, not judged.
+UPPER_MID_HZ = (2000.0, 5000.0)
 
 # The band where kick and bass sit. Only used to measure low-end punch (LOW_PUNCH_PERCENTILES); the
 # mastering has no matching split.
@@ -117,6 +125,15 @@ class BandLevels:
     # low_punch is the gap between the high percentile and the median of the 40-120Hz short-term level (dB);
     # see LOW_PUNCH_PERCENTILES.
     low_punch: float
+    # upper_mid is 2-5kHz (UPPER_MID_HZ); full is the whole signal, so upper_mid - full compares songs at
+    # different loudness.
+    upper_mid: float = SILENCE_DBFS
+    full: float = SILENCE_DBFS
+
+    @property
+    def upper_mid_share(self) -> float:
+        """2-5kHz relative to the whole signal (dB)."""
+        return self.upper_mid - self.full
 
 
 def analyse(audio_path: Path, recipe: Recipe, threshold_dbfs: float | None = None) -> list[BandLevels]:
@@ -136,6 +153,7 @@ def analyse(audio_path: Path, recipe: Recipe, threshold_dbfs: float | None = Non
         "treble": _band(mono, sr, lo_cut, hi_cut),
         "air": _band(mono, sr, hi_cut, None),
         "kick": _band(mono, sr, *LOW_PUNCH_HZ),
+        "upper_mid": _band(mono, sr, *UPPER_MID_HZ),
     }
 
     levels = []
@@ -157,6 +175,8 @@ def analyse(audio_path: Path, recipe: Recipe, threshold_dbfs: float | None = Non
                 else float(np.mean(short_term > threshold_dbfs)) if short_term.size else 0.0,
                 gain_reduction=None if threshold_dbfs is None else gain_reduction(short_term, threshold_dbfs),
                 low_punch=low_punch(bands["kick"][start:end], sr),
+                upper_mid=dbfs(bands["upper_mid"][start:end]),
+                full=dbfs(mono[start:end]),
             )
         )
     return levels
@@ -200,8 +220,8 @@ def render(title: str, levels: list[BandLevels], threshold_dbfs: float | None = 
     lines = [
         f"\n{title}",
         f"{'section':<11}{'<4k':>9}{'4-6k':>9}{'6-10k':>9}{'>10k':>9}"
-        f"{'6-10k short':>11}{'over':>8}{'GR':>9}{'punch':>8}",
-        "-" * 86,
+        f"{'6-10k short':>13}{'over':>8}{'GR':>9}{'punch':>8}{'2-5k':>9}{'share':>8}",
+        "-" * 103,
     ]
     for lv in levels:
         lines.append(
@@ -211,12 +231,14 @@ def render(title: str, levels: list[BandLevels], threshold_dbfs: float | None = 
             f"{'-' if lv.over_ratio is None else f'{lv.over_ratio:.0%}':>8}"
             f"{'-' if lv.gain_reduction is None else f'{lv.gain_reduction:.2f}dB':>9}"
             f"{lv.low_punch:>8.1f}dB"
+            f"{lv.upper_mid:>7.1f}dB{lv.upper_mid_share:>+6.1f}dB"
         )
 
     sung = [lv for lv in levels if not lv.section.instrumental]
-    chorus = [lv for lv in sung if "Chorus" in lv.section.name]
-    verse = [lv for lv in sung if "Verse" in lv.section.name]
-    lines.append("-" * 86)
+    # "chorus" below means the song's high point: Chorus, or Drop in a drum and bass layout (Section.role).
+    chorus = [lv for lv in sung if lv.section.role == "peak"]
+    verse = [lv for lv in sung if lv.section.role == "verse"]
+    lines.append("-" * 103)
     if chorus and verse:
         c = float(np.mean([lv.treble for lv in chorus]))
         v = float(np.mean([lv.treble for lv in verse]))
@@ -239,10 +261,15 @@ def render(title: str, levels: list[BandLevels], threshold_dbfs: float | None = 
         lines.append(
             f"4-6k (unprocessed) chorus {cpr:.1f}dB / verse {vpr:.1f}dB / diff {cpr - vpr:.1f}dB"
         )
+        cs = float(np.mean([lv.upper_mid_share for lv in chorus]))
+        vs = float(np.mean([lv.upper_mid_share for lv in verse]))
+        lines.append(
+            f"2-5k share of the whole signal: chorus {cs:+.1f}dB / verse {vs:+.1f}dB / diff {cs - vs:+.1f}dB"
+        )
 
     # Sung sections other than Chorus / Verse (e.g. the Bridge of an 8-section layout). The two summary lines
     # check the "tame only the chorus" design, so these are listed separately rather than mixed in.
-    others = [lv for lv in sung if "Chorus" not in lv.section.name and "Verse" not in lv.section.name]
+    others = [lv for lv in sung if lv.section.role not in ("peak", "verse")]
     if others:
         lines.append(
             "other sung sections: "
@@ -265,15 +292,20 @@ def main() -> None:
     parser.add_argument("pairs", type=Path, nargs="+", help="audio and recipe, alternating")
     parser.add_argument("--assessments", type=Path, default=Path("assessments"),
                         help="where the assessment.json files are (the compression threshold is read from them)")
+    parser.add_argument("--alignments", type=Path, default=Path("alignments"),
+                        help="where saved Suno lyric alignments are (<audio name>.json retimes the sections)")
     args = parser.parse_args()
 
     if len(args.pairs) % 2:
         raise SystemExit("pass audio and recipe in pairs")
 
     for audio, recipe_path in zip(args.pairs[::2], args.pairs[1::2], strict=False):
-        rec = recipe_mod.load(recipe_path)
+        alignment = suno.find_alignment(audio, directory=args.alignments)
+        rec = suno.load_recipe(audio, recipe_path, alignment)
         threshold = recorded_threshold(audio, args.assessments)
         print(render(f"{rec.title}  ({audio.stem})", analyse(audio, rec, threshold), threshold))
+        if note := suno.timing_note(rec, alignment):
+            print(note)
 
 
 if __name__ == "__main__":

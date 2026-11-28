@@ -163,3 +163,12 @@ def test_gain_reduction_separates_a_spike_from_a_sustained_overshoot():
 
     assert np.mean(spike > -30.0) == np.mean(sustained > -30.0)
     assert gain_reduction(spike, -30.0) < gain_reduction(sustained, -30.0) / 4
+
+
+def test_the_upper_mid_band_isolates_where_voice_and_bass_collide(tmp_path):
+    """2-5kHz is its own column; a 3 kHz tone fills it and a 500 Hz tone of the same level does not."""
+    inside = analyse(_write(tmp_path / "in.wav", 3000.0, 0.5), _recipe())[0]
+    outside = analyse(_write(tmp_path / "out.wav", 500.0, 0.5), _recipe())[0]
+
+    assert inside.upper_mid_share == pytest.approx(0.0, abs=0.5)
+    assert outside.upper_mid_share < -40.0

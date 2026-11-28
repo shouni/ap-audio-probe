@@ -84,3 +84,20 @@ def test_returns_none_when_the_section_is_never_sung(stems):
     got = _by_name(analyse_balance(vocals, backing, _recipe()))
 
     assert got["Chorus"] is None
+
+
+def test_reports_the_upper_mid_band_separately(stems):
+    """A full-band value near zero can hide a backing that covers 2-5 kHz."""
+    vocals, backing = stems
+    t = np.arange(int(20.0 * SR)) / SR
+    env = np.where(t >= 4.0, 1.0, 0.0)
+    # the voice has little energy at 3 kHz; the backing has a loud 3 kHz component beside its low tone
+    voice = 0.2 * np.sin(2 * np.pi * 440.0 * t) + 0.01 * np.sin(2 * np.pi * 3000.0 * t)
+    back = 0.2 * np.sin(2 * np.pi * 110.0 * t) + 0.04 * np.sin(2 * np.pi * 3000.0 * t)
+    sf.write(vocals, (voice * env).astype(np.float32), SR)
+    sf.write(backing, back.astype(np.float32), SR)
+
+    verse = next(b for b in analyse_balance(vocals, backing, _recipe()) if b.section.name == "Verse")
+
+    assert verse.vocal_over_backing_db == pytest.approx(0.0, abs=0.5)
+    assert verse.upper_mid_db == pytest.approx(-12.0, abs=1.0)
