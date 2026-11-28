@@ -46,13 +46,17 @@ gsutil cp gs://<bucket>/music/<job_id>/recipe.json recipes/<name>.json
 .venv/bin/python -m probe.balance  audio/x.wav recipes/x.json        # "voice − backing" per sung section
 .venv/bin/python -m probe.corpus   audio/*.wav [--balance]            # line songs up by mode
 .venv/bin/python -m probe.assessment audio/x.wav assessments/x.json  # compare with the generator's record
+.venv/bin/python -m probe.contrast audio/x.wav recipes/x.json        # level step into each Chorus / Drop
+.venv/bin/python -m probe.compare  audio/x.source.wav audio/x.wav recipes/x.json  # before / after mastering
 ```
+
+Every per-section command retimes a Suno take when `alignments/<audio name>.json` exists (or `--alignment`).
 
 The four objects in a job directory are listed in a table in the README.
 
 CI (`.github/workflows/ci.yml`) runs the tests on Python 3.13 and 3.14 with only numpy / soundfile / scipy / pykakasi / pytest plus the ffmpeg binary (the assessment tests decode with it), and ruff. Keep demucs, torch and faster-whisper imported inside the functions that need them, or CI has to install them just to import a module.
 
-`audio/` `recipes/` `assessments/` `out/` and `*.mp3` `*.wav` are in `.gitignore`. Do not commit material; fetch it from GCS each time.
+`audio/` `recipes/` `assessments/` `alignments/` `out/` and `*.mp3` `*.wav` are in `.gitignore`. Do not commit material; fetch it from GCS each time.
 
 ## mp3 or master.wav
 
@@ -69,6 +73,8 @@ A one-way flow: `probe/__main__.py` (display only) → `separate.py` (separation
 **Thresholds are relative to each song, not absolute.** The yardstick is the median RMS of the song's sung sections (`vocals.py: sung_reference`). `VOCAL_MARGIN_DB` and `ACTIVE_RATIO_THRESHOLD` play different roles and **neither can be removed**. The detection floor is about −18dB relative to the singing, a limit set by separation quality, not by a threshold (positive control in `scripts/calibrate.py`, measured table in the README).
 
 **Voice touching a section boundary is excluded from the section's core.** A line can start before the boundary (a pickup) and a held ending can run past it, which makes the section average jump by tens of dB. Only **the edge next to a sung section** is excluded, capped at `BOUNDARY_BLEED_SECONDS`. The measurements behind it, and why a run over the cap is not partly excluded, are in the comments in `vocals.py`.
+
+**A Suno take's sections come from its lyric alignment, not the recipe's seconds (`suno.py`).** Suno receives only the total duration, so the recipe's boundaries are wrong by tens of seconds (44 s vs 23.7 s on the first take checked, 2026-11-28). `suno.retime` moves each sung section to its first sung line; every CLI loads its recipe through `suno.load_recipe` so no module measures a Suno take on the recipe's seconds by accident. It refuses to guess when lines are missing and the alignment has no blank-line blocks. Suno recipes carry no `Instruments only`, so `recipe.load` marks a lyric-less section instrumental when `audio_target` is `suno` (`Section.no_lyrics`). Summaries pick the high point by `Section.role` (Chorus or Drop), never by the word Chorus. The alignment is saved by hand from Suno's API; this repository never calls Suno. **Tests and examples must not contain real unreleased titles or lyrics** (public repository); the alignment fixtures are made up.
 
 Audio shorter than the recipe is normal (Lyria folds the Outro). `vocals.py` clamps each section to the real length and reports the shortfall with `SectionStats.truncated`.
 

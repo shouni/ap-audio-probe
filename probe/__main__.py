@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from . import recipe as recipe_mod
+from . import suno
 from .separate import resolve_device, separate_vocals
 from .vocals import ACTIVE_RATIO_THRESHOLD, VOCAL_MARGIN_DB, Report, analyse
 
@@ -66,6 +66,9 @@ def main() -> None:
     parser.add_argument("recipe", type=Path, help="recipe.json")
     parser.add_argument("--out", type=Path, default=Path("out"), help="where to write the stems")
     parser.add_argument("--device", help="device for demucs (default: picks mps / cuda / cpu)")
+    parser.add_argument("--alignment", type=Path,
+                        help="saved Suno lyric alignment that retimes the sections "
+                             "(default: alignments/<audio name>.json when it exists)")
     args = parser.parse_args()
 
     device = resolve_device(args.device)
@@ -73,7 +76,11 @@ def main() -> None:
     vocals = separate_vocals(args.audio, args.out, device=device)
 
     print("[2/2] measuring each section ...\n")
-    print(_render(analyse(vocals, recipe_mod.load(args.recipe))))
+    alignment = suno.find_alignment(args.audio, args.alignment)
+    recipe = suno.load_recipe(args.audio, args.recipe, alignment)
+    print(_render(analyse(vocals, recipe)))
+    if note := suno.timing_note(recipe, alignment):
+        print(note)
 
 
 if __name__ == "__main__":

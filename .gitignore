@@ -109,5 +109,6 @@ frames_tmp*/
 
 out/
 audio/
+alignments/
 recipes/
 assessments/

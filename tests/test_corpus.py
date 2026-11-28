@@ -69,3 +69,24 @@ def test_summarise_averages_only_the_chorus_sections(tmp_path):
     assert summary.chorus_vocal_over_backing is None
     # no assessment.json, so no gain reduction is computed
     assert summary.chorus_gain_reduction is None
+
+
+def test_drop_sections_fill_the_chorus_columns(tmp_path):
+    """A drum and bass layout has no section named Chorus; its Drop is the high point."""
+    t = np.arange(4 * SR) / SR
+    quiet = 0.1 * np.sin(2 * np.pi * 80.0 * t)
+    loud = 0.4 * np.sin(2 * np.pi * 80.0 * t)
+    sf.write(tmp_path / "song.wav", np.concatenate([quiet, loud]).astype(np.float32), SR)
+    (tmp_path / "song.json").write_text(json.dumps({
+        "title": "Test", "tempo": 174, "compose_mode": "liquid_dnb",
+        "sections": [
+            {"name": "Build", "start_seconds": 0, "end_seconds": 4, "prompt": ""},
+            {"name": "Drop", "start_seconds": 4, "end_seconds": 8, "prompt": ""},
+        ],
+    }), encoding="utf-8")
+
+    summary = summarise(tmp_path / "song.wav", tmp_path / "song.json", balance=False, out_dir=tmp_path,
+                        device=None, assessments=tmp_path, alignments=tmp_path / "alignments")
+
+    assert summary.chorus_treble is not None
+    assert summary.chorus_step > 10.0
