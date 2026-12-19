@@ -231,6 +231,8 @@ The first 11 songs measured spanned 1.7 LU (−13.2 to −11.5), because masteri
 
 The same 21 songs had true peaks of −0.9 to −1.7 dBTP, and **two exceeded −1.0 dBTP.** The generator's limiter only holds the sample peak at −2 dBFS, so inter-sample peaks come out up to 1.1dB above that. The generator's `assessment.json` had recorded those two at −1.3 / −1.5 dBTP: it measured the mp3, and its meter's interpolation was wrong. Since 2026-10-25 it measures `master.wav` with the fixed meter (records with `loudness_from_master: true`; within 0.08dB of ffmpeg on the same 21 songs). For older records, remeasure the wav here.
 
+The generator fixed the true peak on 2026-10-27: it now limits at 192kHz, four times the usual rate, with a −2.2 dBFS ceiling, so the ceiling also bounds inter-sample peaks. Reprocessing 24 published `master.wav` files gave at most −2.08 dBTP. A song flagged above −1.0 dBTP now means something regressed.
+
 ---
 
 ## 🎛 Band balance per section
